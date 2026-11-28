@@ -730,6 +730,7 @@ def export_entry(e, opts, outdir, progress=None):
 # ==========================================================================
 BG, PANEL, PANEL2, FG, DIM, ACCENT, GOOD = "#1c1c1c", "#1c1c1c", "#2b2b2b", "#ffffff", "#a0a0a0", "#60cdff", "#6ccb5f"
 WARN, VIEWBG, DARK = "#fce100", "#141414", True
+HOVER = "#2d2d2d"
 
 
 def default_output_dir():
@@ -750,8 +751,9 @@ def system_uses_dark():
 
 def apply_palette(dark):
     """Fluent 2 neutral palettes (same values the Sun Valley / Windows 11 ttk theme uses)"""
-    global BG, PANEL, PANEL2, FG, DIM, ACCENT, GOOD, WARN, VIEWBG, DARK
+    global BG, PANEL, PANEL2, FG, DIM, ACCENT, GOOD, WARN, VIEWBG, DARK, HOVER
     DARK = dark
+    HOVER = "#2d2d2d" if dark else "#ececec"
     if dark:
         BG, PANEL, PANEL2, FG, DIM, ACCENT, GOOD, WARN, VIEWBG = "#1c1c1c", "#1c1c1c", "#2b2b2b", "#ffffff", "#a0a0a0", "#60cdff", "#6ccb5f", "#fce100", "#141414"
     else:
@@ -819,7 +821,7 @@ class App:
         self.busy_export = False
         self.cfg = self.load_cfg()
         root.title("F1 PS4 Texture Studio")
-        root.geometry("1480x840")
+        root.geometry("1560x860")
         root.minsize(1200, 640)
         root.configure(bg=BG)
         self.dark_titlebar()
@@ -850,6 +852,41 @@ class App:
         except Exception:
             pass
 
+    def relayout(self):
+        """flow the toolbar groups: as many per row as fit, the zoom controls stay at the right end"""
+        g, tb = self.tb_groups, self.tb
+        tb.update_idletasks()
+        left = ["mip", "chan", "bg"] + [k for k in ("slice", "sheet", "z") if self.tb_vis[k]]
+        width = tb.winfo_width()
+        width = 10 ** 6 if width <= 1 else width
+        rows, x = [[]], 0
+        for k in left:
+            w = g[k].winfo_reqwidth() + 16
+            if x + w > width and rows[-1]:
+                rows.append([]); x = 0
+            rows[-1].append(k); x += w
+        zw = g["zoom"].winfo_reqwidth() + 16
+        zoom_row = len(rows) - 1 if x + zw <= width else len(rows)
+        sig = (tuple(tuple(r) for r in rows), zoom_row)
+        if sig == self.tb_sig:
+            return
+        self.tb_sig = sig
+        for w in g.values():
+            w.grid_forget()
+        for r, keys in enumerate(rows):
+            for c, k in enumerate(keys):
+                g[k].grid(row=r, column=c, sticky="w", padx=(0, 16), pady=(0 if r == 0 else 8, 0))
+        g["zoom"].grid(row=zoom_row, column=0, columnspan=100, sticky="e", pady=(0 if zoom_row == 0 else 8, 0))
+
+    def hide_tools(self):
+        for k in ("slice", "sheet", "z"):
+            self.show_tool(k, False)
+
+    def show_tool(self, key, on):
+        if self.tb_vis[key] != bool(on):
+            self.tb_vis[key] = bool(on)
+            self.relayout()
+
     def place_sashes(self):
         """give the side panels sensible widths on launch (once the window has its real size)"""
         pw = self.main_pw
@@ -857,7 +894,7 @@ class App:
         if self.sash_done or w < 700:
             return
         k = max(1.0, self.root.winfo_fpixels("1i") / 96.0)
-        left, right = int(340 * k), int(360 * k)
+        left, right = int(340 * k), int(430 * k)
         try:
             pw.sashpos(0, left)
             pw.sashpos(1, max(left + 300, w - right))
@@ -984,49 +1021,91 @@ class App:
         bar = ttk.Frame(left); bar.pack(fill="x", padx=8, pady=(8, 4))
         ttk.Button(bar, text="Add files", command=self.pick_files).pack(side="left")
         ttk.Button(bar, text="Add folder", command=self.pick_folder).pack(side="left", padx=4)
-        ttk.Button(bar, text="Clear", command=self.clear).pack(side="right")
+        ttk.Button(bar, text="Clear all", command=self.clear).pack(side="right")
         tf = ttk.Frame(left); tf.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         self.tree = ttk.Treeview(tf, columns=("info",), selectmode="browse", show="tree", displaycolumns=())
         self.tree.heading("#0", text="Textures"); self.tree.heading("info", text="")
-        self.tree.column("#0", width=170, minwidth=120, stretch=True); self.tree.column("info", width=95, minwidth=95, stretch=False, anchor="e")
+        self.tree.column("#0", width=170, minwidth=120, stretch=True); self.tree.column("info", width=34, minwidth=34, stretch=False, anchor="center")
+        try:
+            self.ttk.Style().layout("Treeview.Item", [("Treeview.Item.padding", {"sticky": "nswe", "children": [
+                ("Treeview.Item.image", {"side": "left", "sticky": ""}), ("Treeview.Item.text", {"side": "left", "sticky": ""})]})])
+        except Exception:
+            pass
+        self.collapsed = set()
+        self.chev = self.make_chevrons()
+        import tkinter.font as tkfont
+        self.tree.tag_configure("folder", foreground=FG, font=tkfont.Font(family="Segoe UI Semibold" if os.name == "nt" else "TkDefaultFont", size=10, weight="normal" if os.name == "nt" else "bold"))
+        self.tree.tag_configure("hover", background=HOVER)
+        self.hover_row = None
+        self.dismiss_img = self.make_dismiss()
+        self.dismiss = tk.Label(self.tree, image=self.dismiss_img[False], bg=HOVER, bd=0, cursor="hand2")
+        self.dismiss.bind("<Enter>", lambda e: self.dismiss.config(image=self.dismiss_img[True]))
+        self.dismiss.bind("<Leave>", lambda e: self.dismiss.config(image=self.dismiss_img[False]))
+        self.dismiss.bind("<Button-1>", lambda e: self.dismiss_clicked())
+        self.tree.bind("<Motion>", self.on_tree_motion, add="+")
+        self.tree.bind("<Leave>", lambda e: self.root.after(60, self.check_leave), add="+")
+        self.tree.bind("<MouseWheel>", lambda e: self.hide_dismiss(), add="+")
+        try:
+            self.ttk.Style().configure("Treeview", rowheight=int(28 * max(1.0, self.root.winfo_fpixels("1i") / 96.0)))
+        except Exception:
+            pass
         sb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.configure(yscrollcommand=lambda a, b: (sb.set(a, b), self.hide_dismiss()))
         sb.pack(side="right", fill="y"); self.tree.pack(side="left", fill="both", expand=True)   # scrollbar first so it never gets clipped
         self.tree.bind("<<TreeviewSelect>>", self.on_select)
         self.tree.bind("<Delete>", lambda e: self.remove_selected())
+        self.tree.bind("<Button-1>", self.on_tree_click, add="+")
+        self.tree.bind("<Double-Button-1>", lambda e: "break" if self.tree.identify_row(e.y).startswith("d:") else None)
+        self.tree.bind("<<TreeviewOpen>>", lambda e: self.folder_toggled(True))
+        self.tree.bind("<<TreeviewClose>>", lambda e: self.folder_toggled(False))
         self.count_lbl = ttk.Label(left, text="", style="Dim.TLabel"); self.count_lbl.pack(anchor="w", padx=10, pady=(0, 6))
 
         # ---- centre: preview
         centre = ttk.Frame(main)
         main.add(centre, weight=1)
-        tb = ttk.Frame(centre); tb.pack(fill="x", padx=8, pady=(8, 4))
-        ttk.Label(tb, text="Mip").pack(side="left")
+        tb = ttk.Frame(centre); tb.pack(fill="x", padx=8, pady=(8, 6))
+        self.tb = tb
+        tb.columnconfigure(98, weight=1)
+
+        def group(label):
+            g = ttk.Frame(tb)
+            if label:
+                ttk.Label(g, text=label, style="Dim.TLabel").pack(side="left", padx=(0, 6))
+            return g
+        g_mip = group("Mip")
         self.mip_var = tk.StringVar()
-        self.mip_cb = ttk.Combobox(tb, textvariable=self.mip_var, state="readonly", width=16)
-        self.mip_cb.pack(side="left", padx=(4, 10)); self.mip_cb.bind("<<ComboboxSelected>>", lambda e: self.on_mip())
-        self.slice_lbl = ttk.Label(tb, text="Slice"); self.slice_lbl.pack(side="left")
-        self.slice_var = tk.IntVar(value=0)
-        self.slice_sp = ttk.Spinbox(tb, from_=0, to=0, width=5, textvariable=self.slice_var, command=self.on_slice)
-        self.slice_sp.pack(side="left", padx=(4, 4)); self.slice_sp.bind("<Return>", lambda e: self.on_slice())
-        self.slice_of = ttk.Label(tb, text="/ 0", style="Dim.TLabel"); self.slice_of.pack(side="left", padx=(0, 6))
-        self.sheet_var = tk.BooleanVar(value=False)
-        self.sheet_cb = ttk.Checkbutton(tb, text="Sheet", variable=self.sheet_var, command=self.refresh_preview)
-        self.sheet_cb.pack(side="left", padx=(0, 10))
-        tb2 = ttk.Frame(centre); tb2.pack(fill="x", padx=8, pady=(0, 4))
-        ttk.Label(tb2, text="Channels").pack(side="left")
+        self.mip_cb = ttk.Combobox(g_mip, textvariable=self.mip_var, state="readonly", width=13)
+        self.mip_cb.pack(side="left"); self.mip_cb.bind("<<ComboboxSelected>>", lambda e: self.on_mip())
+        g_chan = group("Channels")
         self.chan_var = tk.StringVar(value=self.cfg.get("chan", "RGBA"))
-        c = ttk.Combobox(tb2, textvariable=self.chan_var, values=CHANNELS, state="readonly", width=6)
-        c.pack(side="left", padx=(4, 10)); c.bind("<<ComboboxSelected>>", lambda e: self.redraw())
-        ttk.Label(tb2, text="Background").pack(side="left")
+        c = ttk.Combobox(g_chan, textvariable=self.chan_var, values=CHANNELS, state="readonly", width=6)
+        c.pack(side="left"); c.bind("<<ComboboxSelected>>", lambda e: self.redraw())
+        g_bg = group("Background")
         self.bg_var = tk.StringVar(value=self.cfg.get("bg", "Checker"))
-        c = ttk.Combobox(tb2, textvariable=self.bg_var, values=BACKGROUNDS, state="readonly", width=8)
-        c.pack(side="left", padx=(4, 10)); c.bind("<<ComboboxSelected>>", lambda e: self.redraw())
+        c = ttk.Combobox(g_bg, textvariable=self.bg_var, values=BACKGROUNDS, state="readonly", width=8)
+        c.pack(side="left"); c.bind("<<ComboboxSelected>>", lambda e: self.redraw())
+        g_slice = group("Slice")                                  # only shown for texture arrays
+        self.slice_var = tk.IntVar(value=0)
+        self.slice_sp = ttk.Spinbox(g_slice, from_=0, to=0, width=4, textvariable=self.slice_var, command=self.on_slice)
+        self.slice_sp.pack(side="left"); self.slice_sp.bind("<Return>", lambda e: self.on_slice())
+        self.slice_of = ttk.Label(g_slice, text="/ 0", style="Dim.TLabel"); self.slice_of.pack(side="left", padx=(6, 0))
+        g_sheet = group(None)
+        self.sheet_var = tk.BooleanVar(value=False)
+        self.sheet_cb = ttk.Checkbutton(g_sheet, text="Sheet", variable=self.sheet_var, command=self.refresh_preview)
+        self.sheet_cb.pack(side="left")
+        g_z = group(None)                                         # only shown for BC5 normal maps
         self.z_var = tk.BooleanVar(value=True)
-        self.z_cb = ttk.Checkbutton(tb2, text="Rebuild normal Z", variable=self.z_var, command=self.on_z)
-        self.z_cb.pack(side="left", padx=(0, 10))
-        ttk.Button(tb, text="Fit", width=4, command=self.fit).pack(side="right")
-        ttk.Button(tb, text="100%", width=5, command=self.one_to_one).pack(side="right", padx=4)
-        self.zoom_lbl = ttk.Label(tb, text="", style="Dim.TLabel", width=7); self.zoom_lbl.pack(side="right")
+        self.z_cb = ttk.Checkbutton(g_z, text="Rebuild normal Z", variable=self.z_var, command=self.on_z)
+        self.z_cb.pack(side="left")
+        g_zoom = group(None)
+        ttk.Button(g_zoom, text="Fit", width=4, command=self.fit).pack(side="right")
+        ttk.Button(g_zoom, text="100%", width=5, command=self.one_to_one).pack(side="right", padx=6)
+        self.zoom_lbl = ttk.Label(g_zoom, text="", style="Dim.TLabel", width=5, anchor="e"); self.zoom_lbl.pack(side="right", padx=(0, 4))
+        self.tb_groups = dict(mip=g_mip, chan=g_chan, bg=g_bg, slice=g_slice, sheet=g_sheet, z=g_z, zoom=g_zoom)
+        self.tb_vis = dict(slice=False, sheet=False, z=False)
+        self.tb_sig = None
+        tb.bind("<Configure>", lambda e: self.relayout())
+        self.relayout()
         self.canvas = tk.Canvas(centre, bg=VIEWBG, highlightthickness=0, cursor="crosshair")
         self.canvas.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         cv = self.canvas
@@ -1054,8 +1133,10 @@ class App:
         ttk.Label(ex, text="Output folder").pack(anchor="w", padx=8, pady=(6, 0))
         of = ttk.Frame(ex); of.pack(fill="x", padx=8, pady=2)
         self.out_var = tk.StringVar(value=default_output_dir())
-        ttk.Entry(of, textvariable=self.out_var).pack(side="left", fill="x", expand=True)
-        ttk.Button(of, text="...", width=3, command=self.pick_out).pack(side="left", padx=(4, 0))
+        # grid + sticky "nsew": whichever of the entry / button is taller, both end up the same height
+        of.columnconfigure(0, weight=1)
+        ttk.Entry(of, textvariable=self.out_var).grid(row=0, column=0, sticky="nsew")
+        ttk.Button(of, text="...", width=3, command=self.pick_out).grid(row=0, column=1, sticky="nsew", padx=(4, 0))
         self.mode_var = tk.StringVar(value=self.cfg.get("mode", "top"))
         for val, txt in (("top", "Highest-res mip only"), ("separate", "Every mip as its own file"),
                          ("chain", "Full mip chain in one DDS")):
@@ -1068,13 +1149,13 @@ class App:
         ttk.Label(self.arr_frame, text="Slices to export").pack(anchor="w")
         sf = ttk.Frame(self.arr_frame); sf.pack(fill="x", pady=2)
         self.sel_var = tk.StringVar(value="all")
-        self.sel_entry = ttk.Entry(sf, textvariable=self.sel_var); self.sel_entry.pack(side="left", fill="x", expand=True)
+        sf.columnconfigure(0, weight=1)
+        self.sel_entry = ttk.Entry(sf, textvariable=self.sel_var); self.sel_entry.grid(row=0, column=0, sticky="nsew")
         self.sel_entry.bind("<Return>", lambda e: self.apply_sel_text()); self.sel_entry.bind("<FocusOut>", lambda e: self.apply_sel_text())
-        ttk.Button(sf, text="All", width=4, command=lambda: self.set_sel("all")).pack(side="left", padx=(4, 0))
-        ttk.Button(sf, text="None", width=5, command=lambda: self.set_sel("none")).pack(side="left", padx=(4, 0))
+        ttk.Button(sf, text="All", width=4, command=lambda: self.set_sel("all")).grid(row=0, column=1, sticky="nsew", padx=(4, 0))
+        ttk.Button(sf, text="None", width=5, command=lambda: self.set_sel("none")).grid(row=0, column=2, sticky="nsew", padx=(4, 0))
         self.arr_dds_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(self.arr_frame, text="Also write one array DDS", variable=self.arr_dds_var).pack(anchor="w")
-        ttk.Label(self.arr_frame, text="Tip: switch on 'Sheet' and click slices to select them.", style="Dim.TLabel").pack(anchor="w")
         self.arr_frame.pack(fill="x", padx=8, pady=(6, 0))
         self.arr_frame.pack_forget()
         bf = ttk.Frame(ex); bf.pack(fill="x", padx=8, pady=8)
@@ -1145,20 +1226,154 @@ class App:
         if new:
             self.set_status("Added %d item(s)." % len(new))
             if self.cur is None:
-                first = self.tree.get_children()
-                if first:
-                    self.tree.selection_set(first[0])
+                for f in self.tree.get_children():
+                    kids = self.tree.get_children(f)
+                    if kids:
+                        self.tree.selection_set(kids[0]); break
         else:
             self.set_status("Nothing new found (supported: .mipmaps and ...vram001.image).")
 
+    @staticmethod
+    def folder_of(e):
+        return os.path.dirname(os.path.abspath(e.files[0]))
+
+    @staticmethod
+    def folder_title(d):
+        parts = [p for p in re.split(r"[\\/]+", d) if p]
+        return "\\".join(parts[-2:]) if parts else d
+
     def refill(self):
         sel = self.cur
+        self.hover_row = None
+        self.hide_dismiss()
         self.tree.delete(*self.tree.get_children())
+        folders = {}
         for i, e in enumerate(self.entries):
-            self.tree.insert("", "end", iid=str(i), text=e.label, values=(self.entry_summary(e),))
-            if e is sel:
-                self.tree.selection_set(str(i))
+            folders.setdefault(self.folder_of(e), []).append(i)
+        for d in sorted(folders, key=str.lower):
+            fid = "d:" + d
+            op = d not in self.collapsed
+            self.tree.insert("", "end", iid=fid, text=self.folder_text(d, op), values=("",), open=op, tags=("folder",), image=self.chev[op])
+            for i in folders[d]:
+                e = self.entries[i]
+                self.tree.insert(fid, "end", iid=str(i), text=e.label, values=("",))
+                if e is sel:
+                    self.tree.selection_set(str(i))
         self.count_lbl.config(text="%d item(s)" % len(self.entries))
+
+    def make_chevrons(self):
+        """thin Explorer-style chevrons (> collapsed, v expanded), drawn at 8x and shrunk so they stay crisp at any DPI"""
+        Image, ImageDraw, ImageTk = self.Image, self.ImageDraw, self.ImageTk
+        k = max(1.0, self.root.winfo_fpixels("1i") / 96.0)
+        px, ss = max(12, int(round(14 * k))), 8
+        col = tuple(int(DIM[i:i + 2], 16) for i in (1, 3, 5)) + (255,)
+        out = {}
+        for is_open in (False, True):
+            im = Image.new("RGBA", (px * ss, px * ss), (0, 0, 0, 0))
+            d = ImageDraw.Draw(im)
+            u = px * ss
+            w = max(2, int(round(0.11 * u)))
+            if is_open:
+                pts = [(0.27 * u, 0.38 * u), (0.50 * u, 0.62 * u), (0.73 * u, 0.38 * u)]
+            else:
+                pts = [(0.38 * u, 0.27 * u), (0.62 * u, 0.50 * u), (0.38 * u, 0.73 * u)]
+            d.line(pts, fill=col, width=w, joint="curve")
+            for x, y in (pts[0], pts[-1]):
+                d.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=col)
+            out[is_open] = ImageTk.PhotoImage(im.resize((px, px), Image.LANCZOS))
+        return out
+
+    def folder_text(self, d, is_open):
+        return self.folder_title(d)
+
+    def folder_toggled(self, is_open):
+        row = self.tree.focus()
+        if row.startswith("d:"):
+            d = row[2:]
+            (self.collapsed.discard if is_open else self.collapsed.add)(d)
+            self.tree.item(row, text=self.folder_text(d, is_open), image=self.chev[is_open])
+
+    def toggle_folder(self, row):
+        is_open = not bool(self.tree.item(row, "open"))
+        self.tree.item(row, open=is_open)
+        d = row[2:]
+        (self.collapsed.discard if is_open else self.collapsed.add)(d)
+        self.tree.item(row, text=self.folder_text(d, is_open), image=self.chev[is_open])
+
+    def on_tree_click(self, ev):
+        """the little x on a folder row removes that folder's items from the list (files on disk are untouched)"""
+        t = self.tree
+        row = t.identify_row(ev.y)
+        if row.startswith("d:"):                       # click anywhere else on a folder row expands / collapses it
+            self.toggle_folder(row)
+            return "break"
+
+    def make_dismiss(self):
+        """thin Fluent-style close (x) icon, two tints (idle / hovered)"""
+        Image, ImageDraw, ImageTk = self.Image, self.ImageDraw, self.ImageTk
+        k = max(1.0, self.root.winfo_fpixels("1i") / 96.0)
+        px, ss = max(22, int(round(24 * k))), 8
+        out = {}
+        for hov in (False, True):
+            c = DIM if not hov else FG
+            col = tuple(int(c[i:i + 2], 16) for i in (1, 3, 5)) + (255,)
+            im = Image.new("RGBA", (px * ss, px * ss), (0, 0, 0, 0))
+            d = ImageDraw.Draw(im)
+            u, w = px * ss, max(2, int(round(0.075 * px * ss)))
+            a, b = 0.34 * u, 0.66 * u
+            d.line([(a, a), (b, b)], fill=col, width=w); d.line([(a, b), (b, a)], fill=col, width=w)
+            for x, y in ((a, a), (b, b), (a, b), (b, a)):
+                d.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=col)
+            out[hov] = ImageTk.PhotoImage(im.resize((px, px), Image.LANCZOS))
+        return out
+
+    # ---- hover highlight + the remove-folder button that appears on a hovered folder row
+    def set_hover(self, row):
+        t = self.tree
+        if row == self.hover_row:
+            return
+        for r, add in ((self.hover_row, False), (row, True)):
+            if r and t.exists(r):
+                tags = tuple(x for x in t.item(r, "tags") if x != "hover")
+                t.item(r, tags=tags + (("hover",) if add else ()))
+        self.hover_row = row
+
+    def hide_dismiss(self):
+        self.dismiss.place_forget()
+
+    def on_tree_motion(self, ev):
+        t = self.tree
+        row = t.identify_row(ev.y)
+        self.set_hover(row or None)
+        if row and row.startswith("d:"):
+            bb = t.bbox(row)
+            if bb:
+                h = self.dismiss_img[False].height()
+                self.dismiss.place(x=t.winfo_width() - self.dismiss_img[False].width() - 4, y=bb[1] + max(0, (bb[3] - h) // 2))
+                return
+        self.hide_dismiss()
+
+    def check_leave(self):
+        w = self.root.winfo_containing(*self.root.winfo_pointerxy())
+        if w is not self.tree and w is not self.dismiss:
+            self.set_hover(None); self.hide_dismiss()
+
+    def dismiss_clicked(self):
+        row = self.hover_row
+        self.hide_dismiss()
+        if row and row.startswith("d:"):
+            self.remove_folder(row[2:])
+
+    def remove_folder(self, d):
+        keep = [e for e in self.entries if self.folder_of(e) != d]
+        removed = len(self.entries) - len(keep)
+        self.entries = keep
+        if self.cur is not None and self.cur not in keep:
+            self.cur = None; self.img = None; self.cache.clear()
+            self.canvas.delete("all"); self.write_info(None); self.arr_frame.pack_forget(); self.hide_tools()
+            self.mip_cb.configure(values=[]); self.mip_var.set("")
+        self.refill()
+        self.set_status("Removed %d item(s) from the list." % removed)
 
     def entry_summary(self, e):
         L = e.loaded
@@ -1171,7 +1386,7 @@ class App:
 
     def clear(self):
         self.entries = []; self.cur = None; self.img = None; self.cache.clear()
-        self.refill(); self.canvas.delete("all"); self.write_info(None); self.arr_frame.pack_forget()
+        self.refill(); self.canvas.delete("all"); self.write_info(None); self.arr_frame.pack_forget(); self.hide_tools()
         self.mip_cb.configure(values=[]); self.mip_var.set("")
 
     def remove_selected(self):
@@ -1183,7 +1398,7 @@ class App:
     # ---------------------------------------------------------------- selection / loading
     def on_select(self, _=None):
         s = self.tree.selection()
-        if not s:
+        if not s or s[0].startswith("d:"):
             return
         e = self.entries[int(s[0])]
         self.cur = e
@@ -1198,12 +1413,10 @@ class App:
         def done(res, ex):
             if ex:
                 e.error = str(ex)
-                self.tree.set(str(self.entries.index(e)), "info", "error")
                 if self.cur is e:
                     self.write_info(None, "Could not read this item:\n%s" % ex)
                     self.set_status("Error: %s" % ex)
                 return
-            self.tree.set(str(self.entries.index(e)), "info", self.entry_summary(e))
             if self.cur is e:
                 self.after_load(e)
         self.bg(lambda: load_entry(e), done)
@@ -1213,10 +1426,11 @@ class App:
         self.mip_cb.configure(values=["%d:  %d x %d" % (i, m[0], m[1]) for i, m in enumerate(L.mips)])
         self.mip_cb.current(0)
         arr = L.nslices > 1
-        self.slice_sp.configure(to=max(0, L.nslices - 1), state="normal" if arr else "disabled")
+        self.slice_sp.configure(to=max(0, L.nslices - 1))
+        self.show_tool("slice", arr)
         self.slice_var.set(0)
         self.slice_of.config(text="/ %d" % (L.nslices - 1))
-        self.sheet_cb.state(["!disabled"] if arr else ["disabled"])
+        self.show_tool("sheet", arr)
         if not arr:
             self.sheet_var.set(False)
         elif L.nslices > 6 and not self.sheet_var.get():
@@ -1226,7 +1440,7 @@ class App:
             self.sel_var.set(ranges_text(e.sel, L.nslices))
         else:
             self.arr_frame.pack_forget()
-        self.z_cb.state(["!disabled"] if L.t.dfmt == 39 else ["disabled"])
+        self.show_tool("z", L.t.dfmt == 39)
         self.write_info(e)
         self.view["fit"] = True
         self.refresh_preview()
@@ -1339,7 +1553,7 @@ class App:
         self.img = im
         self.sheet_mode_img = False
         if self.view["fit"]:
-            self.fit(redraw=False)
+            self.fit(redraw=False, auto=True)
         self.redraw()
         self.set_status("%d x %d" % im.size)
 
@@ -1400,7 +1614,7 @@ class App:
         self.img = sheet
         self.sheet_mode_img = True
         if self.view["fit"]:
-            self.fit(redraw=False)
+            self.fit(redraw=False, auto=True)
         self.redraw()
         self.set_status("Sheet: click slices to include/exclude them from the export, double-click to open one.   Selected: %d of %d"
                         % (len(e.sel), n))
@@ -1409,12 +1623,15 @@ class App:
     def cv_size(self):
         return max(1, self.canvas.winfo_width()), max(1, self.canvas.winfo_height())
 
-    def fit(self, redraw=True):
+    def fit(self, redraw=True, auto=False):
+        """auto=True is the automatic fit when an image is shown: small images (512x512 or less) open at 100%"""
         if self.img is None:
             return
         cw, ch = self.cv_size()
         iw, ih = self.img.size
         z = min((cw - 8) / iw, (ch - 8) / ih)
+        if auto and not getattr(self, "sheet_mode_img", False) and iw <= 512 and ih <= 512:
+            z = 1.0
         self.view.update(z=max(0.02, min(z, 8.0)), cx=iw / 2, cy=ih / 2, fit=True)
         if redraw:
             self.redraw()
@@ -1428,7 +1645,7 @@ class App:
     def on_resize(self):
         if self.img is not None:
             if self.view["fit"]:
-                self.fit(redraw=False)
+                self.fit(redraw=False, auto=True)
             self.redraw()
 
     def bgimage(self, cw, ch):
