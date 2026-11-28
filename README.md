@@ -2,6 +2,8 @@
 
 A small Windows tool for opening the PS4 texture files from **F1 2020**, previewing them, and exporting them as DDS or PNG.
 
+> **AI disclosure:** This tool was made with AI. The texture format was reverse engineered and the code was written by Claude (Anthropic), working from my F1 2020 PS4 files and my feedback, and I tested it on those files. It may have bugs, so please report any you find as an issue.
+
 ## What does it do?
 
 - Can open PS4 specific `.mipmaps` and `vram001.image` that regular tools such as the Ego ERP Archiver can't.
