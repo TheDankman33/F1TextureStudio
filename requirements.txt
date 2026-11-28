@@ -1,0 +1,4 @@
+pillow
+numpy
+sv-ttk
+tkinterdnd2
