@@ -35,3 +35,7 @@ Run `build_exe.bat` on Windows. It installs what it needs and builds `dist\F1Tex
 ## Good to know
 
 **This tool has only been tested on the PS4 version of F1 2020, so support for older or newer titles is not guaranteed.**
+
+<img width="1920" height="1032" alt="mipmaps" src="https://github.com/user-attachments/assets/601b0b14-7d85-4085-8939-431d34f7e72e" />
+<img width="1920" height="1032" alt="texture" src="https://github.com/user-attachments/assets/be7727a9-43b8-4a8a-979e-baa135921d59" />
+<img width="1920" height="1032" alt="texarray" src="https://github.com/user-attachments/assets/f6fa22dc-baa4-426f-8e0a-affa8d18b153" />
